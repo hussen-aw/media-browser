@@ -10,6 +10,7 @@ captures/
 *.apk
 *.aab
 *.ap_
+apks/
 
 # macOS / Xcode
 .DS_Store

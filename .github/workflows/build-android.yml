@@ -24,8 +24,11 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build TV & Mobile Debug APKs
-        run: gradle :apps:android-tv:assembleDebug :apps:android-mobile:assembleDebug --stacktrace
+      - name: Build Fire TV Debug APK
+        run: gradle :apps:android-tv:assembleDebug --no-daemon --stacktrace
+
+      - name: Build Android Mobile Debug APK
+        run: gradle :apps:android-mobile:assembleDebug --no-daemon --stacktrace
 
       - name: Upload Fire TV APK
         uses: actions/upload-artifact@v4
