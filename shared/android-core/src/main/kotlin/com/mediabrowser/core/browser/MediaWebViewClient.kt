@@ -7,6 +7,7 @@ import android.os.Message
 import android.util.Log
 import android.view.View
 import android.webkit.ConsoleMessage
+import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -37,7 +38,6 @@ class MediaWebViewClient(
     ): WebResourceResponse? {
         val url = request?.url?.toString()
         if (adBlockEngine.shouldBlockRequest(url)) {
-            Log.w(TAG, "BLOCKED subresource: $url")
             onBlockedEvent(adBlockEngine.blockedCount)
             return emptyBlockedResponse()
         }
@@ -51,7 +51,6 @@ class MediaWebViewClient(
         val targetUrl = request?.url?.toString() ?: return false
         val scheme = request.url?.scheme?.lowercase()
         if (scheme != "http" && scheme != "https") {
-            Log.w(TAG, "BLOCKED non-http scheme: $targetUrl")
             return true
         }
         if (adBlockEngine.isSuspiciousRedirect(
@@ -61,45 +60,20 @@ class MediaWebViewClient(
                 hasGesture = request.hasGesture()
             )
         ) {
-            Log.w(TAG, "BLOCKED ad redirect: $targetUrl")
             onBlockedEvent(adBlockEngine.blockedCount)
             return true
         }
-        Log.i(TAG, "ALLOW navigation: $targetUrl (isRedirect=${request.isRedirect})")
         return false
     }
 
     override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
-        Log.i(TAG, "onPageFinished: $url (title=${view?.title})")
         if (!url.isNullOrBlank()) {
             currentHost = runCatching { Uri.parse(url).host }.getOrNull()
             onPageUpdated(url, view?.title)
         }
-        if (view != null) {
-            spatialNavBridge?.injectInto(view)
-            // Kurze Diagnose für SPA-Rendering & unbehandelte Promise-Rejections
-            view.evaluateJavascript(
-                """
-                (function() {
-                  if (!window.__mbDiag) {
-                    window.__mbDiag = true;
-                    window.addEventListener('error', function(e) {
-                      console.error('MB_WIN_ERR: ' + (e.message || e.type));
-                    });
-                    window.addEventListener('unhandledrejection', function(e) {
-                      console.error('MB_PROMISE_ERR: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason)));
-                    });
-                  }
-                  setTimeout(function() {
-                    console.log('MB_DOM_CHECK: children=' + (document.body ? document.body.children.length : -1)
-                      + ' textLen=' + (document.body && document.body.innerText ? document.body.innerText.trim().length : 0)
-                      + ' htmlLen=' + (document.documentElement ? document.documentElement.innerHTML.length : 0));
-                  }, 2000);
-                })();
-                """.trimIndent(),
-                null
-            )
+        if (view != null && spatialNavBridge != null) {
+            spatialNavBridge.injectInto(view)
         }
     }
 
@@ -109,14 +83,12 @@ class MediaWebViewClient(
         error: WebResourceError?
     ) {
         super.onReceivedError(view, request, error)
-        val code = error?.errorCode?.toString() ?: "UNKNOWN"
-        val desc = error?.description?.toString() ?: "Unbekannter Ladefehler"
-        val failingUrl = request?.url?.toString().orEmpty()
         if (request?.isForMainFrame == true) {
+            val code = error?.errorCode?.toString() ?: "UNKNOWN"
+            val desc = error?.description?.toString() ?: "Unbekannter Ladefehler"
+            val failingUrl = request.url?.toString().orEmpty()
             Log.e(TAG, "MAIN_FRAME_ERROR [$code] $desc -> $failingUrl")
             onLoadError(code, desc, failingUrl)
-        } else {
-            Log.w(TAG, "SUBRESOURCE_ERROR [$code] $desc -> $failingUrl")
         }
     }
 
@@ -129,13 +101,9 @@ class MediaWebViewClient(
         val status = errorResponse?.statusCode ?: -1
         val reason = errorResponse?.reasonPhrase ?: "HTTP Error"
         val failingUrl = request?.url?.toString().orEmpty()
-        if (request?.isForMainFrame == true) {
+        if (request?.isForMainFrame == true && status >= 400) {
             Log.e(TAG, "MAIN_FRAME_HTTP_ERROR [$status] $reason -> $failingUrl")
-            if (status >= 400) {
-                onLoadError("HTTP_$status", reason, failingUrl)
-            }
-        } else if (status >= 400) {
-            Log.w(TAG, "SUBRESOURCE_HTTP_ERROR [$status] $reason -> $failingUrl")
+            onLoadError("HTTP_$status", reason, failingUrl)
         }
     }
 
@@ -177,9 +145,19 @@ class MediaWebChromeClient(
         isDialog: Boolean,
         isUserGesture: Boolean,
         resultMsg: Message?
-    ): Boolean {
-        Log.i(MediaWebViewClient.TAG, "BLOCKED popup window (onCreateWindow)")
-        return false
+    ): Boolean = false
+
+    override fun onPermissionRequest(request: PermissionRequest?) {
+        if (request == null) return
+        // Erlaubt geschützte Media-Playback-Permissions (EME/DRM), blockiert Kamera/Mikrofon
+        val allowed = request.resources.filter {
+            it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+        }.toTypedArray()
+        if (allowed.isNotEmpty()) {
+            request.grant(allowed)
+        } else {
+            request.deny()
+        }
     }
 
     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -199,11 +177,10 @@ class MediaWebChromeClient(
     }
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-        if (consoleMessage != null) {
-            val level = consoleMessage.messageLevel().name
-            Log.i(
+        if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+            Log.e(
                 MediaWebViewClient.TAG,
-                "JS_$level: ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                "JS_ERROR: ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
             )
         }
         return super.onConsoleMessage(consoleMessage)

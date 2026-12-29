@@ -22,12 +22,17 @@ class AdBlockEngine(
 
     fun shouldBlockRequest(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
+        val lowerUrl = url.lowercase()
+        // Video-Streams, Playlists und Segmente niemals blockieren
+        val pathPart = lowerUrl.substringBefore('?')
+        if (MEDIA_STREAM_EXTENSIONS.any { pathPart.endsWith(it) }) {
+            return false
+        }
         val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return false
         if (matchesBlockedHost(host)) {
             blockedCounter.incrementAndGet()
             return true
         }
-        val lowerUrl = url.lowercase()
         if (BLOCKED_URL_PATTERNS.any { lowerUrl.contains(it) }) {
             blockedCounter.incrementAndGet()
             return true
@@ -71,6 +76,10 @@ class AdBlockEngine(
     }
 
     companion object {
+        private val MEDIA_STREAM_EXTENSIONS = listOf(
+            ".m3u8", ".m3u", ".ts", ".mpd", ".m4s", ".mp4", ".webm", ".mkv", ".aac", ".key"
+        )
+
         private val BLOCKED_URL_PATTERNS = listOf(
             "/popunder",
             "/popup.js",

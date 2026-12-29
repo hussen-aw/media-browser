@@ -8,11 +8,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.FrameLayout
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,7 +50,6 @@ import com.mediabrowser.core.remote.RemoteCommand
 import com.mediabrowser.core.remote.protocol.DpadKey
 import com.mediabrowser.core.remote.protocol.InputTarget
 import com.mediabrowser.core.theme.MediaColors
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -83,7 +77,6 @@ fun TvBrowserScreen(
     var isFullscreen by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
-    var showMenuHint by remember { mutableStateOf(true) }
     var lastErrorBanner by remember { mutableStateOf<String?>(null) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -99,25 +92,17 @@ fun TvBrowserScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        delay(4500L)
-        showMenuHint = false
-    }
-
-    // Sobald die Toolbar geschlossen wird, bekommt die WebView sofort den nativen D-Pad-Fokus zurück
     LaunchedEffect(isToolbarVisible, webViewRef) {
         if (!isToolbarVisible) {
             webViewRef?.requestFocus()
         }
     }
 
-    // Wenn der Nutzer zwischen nativem TV-Modus und Fokus-Hilfe umschaltet
     LaunchedEffect(useCustomSpatialNav, webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (useCustomSpatialNav) {
             spatialNavBridge.injectInto(wv)
         } else {
-            // Entferne unseren blauen Fokus-Rahmen, falls er aktiv war
             wv.evaluateJavascript(
                 "document.querySelectorAll('.__mb-focus').forEach(function(el){ el.classList.remove('__mb-focus'); });",
                 null
@@ -147,7 +132,6 @@ fun TvBrowserScreen(
         }
     }
 
-    // D-Pad-Events (BACK, Handy-Remote oder optionaler Fokus-Hilfe-Modus)
     LaunchedEffect(useCustomSpatialNav) {
         dpadEvents.collect { key ->
             val wv = webViewRef ?: return@collect
@@ -159,7 +143,6 @@ fun TvBrowserScreen(
                     if (wv.canGoBack()) wv.goBack() else onExitBrowser()
                 }
                 !useCustomSpatialNav -> {
-                    // Nativer TV-Modus: Remote-Befehle als echte Android-KeyEvents direkt an die WebView senden
                     val androidKey = key.toAndroidKeyCode()
                     if (androidKey != null) {
                         wv.requestFocus()
@@ -215,11 +198,13 @@ fun TvBrowserScreen(
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         databaseEnabled = true
+                        allowFileAccess = true
                         allowContentAccess = true
                         mediaPlaybackRequiresUserGesture = false
                         setSupportMultipleWindows(true)
                         javaScriptCanOpenWindowsAutomatically = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        // KRITISCH für Media Error 4: Erlaubt HTTP-Video-Streams & HLS-Segmente auf HTTPS-Seiten
+                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         loadWithOverviewMode = true
                         useWideViewPort = true
                         cacheMode = WebSettings.LOAD_DEFAULT
@@ -230,7 +215,6 @@ fun TvBrowserScreen(
                     addJavascriptInterface(spatialNavBridge, SpatialNavBridge.JS_INTERFACE_NAME)
                     webViewClient = MediaWebViewClient(
                         adBlockEngine = adBlockEngine,
-                        // Im nativen TV-Modus KEIN eigenes blaues Fokus-CSS injizieren
                         spatialNavBridge = if (useCustomSpatialNav) spatialNavBridge else null,
                         onPageUpdated = { loadedUrl, title ->
                             lastErrorBanner = null
@@ -298,19 +282,15 @@ fun TvBrowserScreen(
             }
         )
 
-        // Einblendbare Browser-Toolbar + Adressleiste (Menü-Taste ☰ auf Fire TV)
-        AnimatedVisibility(
-            visible = isToolbarVisible && !isFullscreen,
-            enter = slideInVertically { -it } + fadeIn(),
-            exit = slideOutVertically { -it } + fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
+        // Einblendbare Browser-Toolbar (ohne ruckelnde Slide-Animation über WebView; AdBlock-Zähler hier integriert)
+        if (isToolbarVisible && !isFullscreen) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(MediaColors.BgOled.copy(alpha = 0.95f))
+                    .background(MediaColors.BgOled)
                     .border(1.dp, MediaColors.BorderSubtle)
-                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -329,19 +309,19 @@ fun TvBrowserScreen(
                     onToolbarVisibleChange(false)
                 }
 
-                // Adressleiste im Browser mit automatischem https://
+                // Adressleiste im Browser mit automatischem https:// & integriertem AdBlock-Zähler
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(MediaColors.SurfaceElevated)
                         .border(
                             width = if (addressFocused) 2.dp else 1.dp,
                             color = if (addressFocused) MediaColors.FocusRing else MediaColors.BorderSubtle,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp)
                         )
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -369,6 +349,28 @@ fun TvBrowserScreen(
                             .weight(1f)
                             .onFocusChanged { addressFocused = it.isFocused }
                     )
+                    // AdBlock-Zähler dezent in der Adressleiste statt über dem Video
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MediaColors.Surface)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = "Geblockte Ads",
+                            tint = MediaColors.StatusConnected,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "$blockedCount",
+                            color = MediaColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
 
                 // Los-Button
@@ -392,7 +394,7 @@ fun TvBrowserScreen(
                     )
                 }
 
-                // Umschalter: Nativer TV-Modus vs. Fokus-Hilfe für klassische Desktop-Seiten
+                // Umschalter: Nativer TV-Modus vs. Fokus-Hilfe
                 Surface(
                     onClick = onToggleCustomSpatialNav,
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
@@ -423,51 +425,21 @@ fun TvBrowserScreen(
                     onToggleBookmark(currentTitle, currentUrl)
                 }
 
-                // Schließen / Zurück zur Webseite
+                // Schließen
                 ToolbarIconButton(Icons.Default.Close, "Leiste ausblenden") {
                     onToolbarVisibleChange(false)
                 }
             }
         }
 
-        // Kompaktes Status-HUD (nur wenn Toolbar & Fullscreen aus sind)
-        if (!isFullscreen && !isToolbarVisible) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(MediaColors.Surface.copy(alpha = 0.82f))
-                    .border(1.dp, MediaColors.BorderSubtle, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (showMenuHint) {
-                    Text(
-                        text = "☰ Menü-Taste für Adressleiste",
-                        color = MediaColors.TextPrimary,
-                        fontSize = 12.sp
-                    )
-                    Text(text = "•", color = MediaColors.TextSecondary, fontSize = 12.sp)
-                }
-                Text(
-                    text = "Geblockt: $blockedCount",
-                    color = MediaColors.FocusRing,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-
-        // Sichtbares Diagnose-Banner bei DNS-, SSL- oder Ladefehlern
+        // Sichtbares Diagnose-Banner nur bei echten Ladefehlern
         lastErrorBanner?.let { errText ->
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(24.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(MediaColors.StatusBlocked.copy(alpha = 0.92f))
+                    .background(MediaColors.StatusBlocked)
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)

@@ -130,8 +130,8 @@ class MainActivity : ComponentActivity() {
                             activeRoute = TvRoute.HOME
                         },
                         onTvStateUpdated = { url, title, fullscreen, playing, inputFocused ->
-                            bookmarkRepository.recordVisit(url, title)
-                            lifecycleScope.launch {
+                            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                bookmarkRepository.recordVisit(url, title)
                                 wsServer.broadcastTvState(
                                     TvStatePayload(
                                         currentUrl = url,
