@@ -167,6 +167,11 @@ fun TvBrowserScreen(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    WebView.setWebContentsDebuggingEnabled(true)
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
                     setBackgroundColor(android.graphics.Color.BLACK)
                     android.webkit.CookieManager.getInstance().setAcceptCookie(true)
                     android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -174,6 +179,7 @@ fun TvBrowserScreen(
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         databaseEnabled = true
+                        allowContentAccess = true
                         mediaPlaybackRequiresUserGesture = false
                         setSupportMultipleWindows(true)
                         javaScriptCanOpenWindowsAutomatically = false
@@ -181,8 +187,10 @@ fun TvBrowserScreen(
                         loadWithOverviewMode = true
                         useWideViewPort = true
                         cacheMode = WebSettings.LOAD_DEFAULT
-                        // Moderner Chrome-User-Agent ohne "; wv)" WebView-Marker (wichtig für Cloudflare & Streaming-Portale)
-                        userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                        // Echten Engine-UA (Chromium 118) beibehalten, nur "; wv)" WebView-Marker entfernen
+                        userAgentString = userAgentString
+                            .replace("; wv)", ")")
+                            .replace("Version/4.0 ", "")
                     }
                     addJavascriptInterface(spatialNavBridge, SpatialNavBridge.JS_INTERFACE_NAME)
                     webViewClient = MediaWebViewClient(
