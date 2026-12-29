@@ -28,7 +28,7 @@ class MediaWebViewClient(
 
     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
-        Log.d(TAG, "onPageStarted: $url")
+        Log.i(TAG, "onPageStarted: $url")
     }
 
     override fun shouldInterceptRequest(
@@ -37,7 +37,6 @@ class MediaWebViewClient(
     ): WebResourceResponse? {
         val url = request?.url?.toString()
         if (adBlockEngine.shouldBlockRequest(url)) {
-            Log.d(TAG, "BLOCKED request: $url")
             onBlockedEvent(adBlockEngine.blockedCount)
             return emptyBlockedResponse()
         }
@@ -65,13 +64,13 @@ class MediaWebViewClient(
             onBlockedEvent(adBlockEngine.blockedCount)
             return true
         }
-        Log.d(TAG, "ALLOW navigation: $targetUrl (isRedirect=${request.isRedirect})")
+        Log.i(TAG, "ALLOW navigation: $targetUrl (isRedirect=${request.isRedirect})")
         return false
     }
 
     override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
-        Log.d(TAG, "onPageFinished: $url (title=${view?.title})")
+        Log.i(TAG, "onPageFinished: $url (title=${view?.title})")
         if (!url.isNullOrBlank()) {
             currentHost = runCatching { Uri.parse(url).host }.getOrNull()
             onPageUpdated(url, view?.title)
@@ -107,6 +106,9 @@ class MediaWebViewClient(
             val reason = errorResponse?.reasonPhrase ?: "HTTP Error"
             val failingUrl = request.url?.toString().orEmpty()
             Log.e(TAG, "MAIN_FRAME_HTTP_ERROR [$status] $reason -> $failingUrl")
+            if (status >= 400) {
+                onLoadError("HTTP_$status", reason, failingUrl)
+            }
         }
     }
 
@@ -118,7 +120,7 @@ class MediaWebViewClient(
         val primaryError = error?.primaryError ?: -1
         val failingUrl = error?.url.orEmpty()
         Log.e(TAG, "SSL_ERROR [code=$primaryError] -> $failingUrl")
-        onLoadError("SSL_$primaryError", "SSL-Zertifikatsfehler (häufig auf Fire OS 6 / älteren Root-CAs)", failingUrl)
+        onLoadError("SSL_$primaryError", "SSL-Zertifikatsfehler auf Fire OS 6", failingUrl)
         handler?.cancel()
     }
 
@@ -149,7 +151,7 @@ class MediaWebChromeClient(
         isUserGesture: Boolean,
         resultMsg: Message?
     ): Boolean {
-        Log.d(MediaWebViewClient.TAG, "BLOCKED popup window (onCreateWindow)")
+        Log.i(MediaWebViewClient.TAG, "BLOCKED popup window (onCreateWindow)")
         return false
     }
 
@@ -171,7 +173,7 @@ class MediaWebChromeClient(
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
         if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-            Log.w(
+            Log.e(
                 MediaWebViewClient.TAG,
                 "JS_ERROR: ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
             )

@@ -10,26 +10,29 @@ import java.net.URLEncoder
  */
 object UrlNormalizer {
 
-    private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?(/.*)?$")
-    private val DOMAIN_REGEX = Regex("^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+(:\\d+)?(/.*)?$")
+    private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?([/?#].*)?$")
+    private val DOMAIN_REGEX = Regex("^[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+(:\\d+)?([/?#].*)?$")
 
     fun normalize(rawInput: String): String {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return "https://www.google.com"
 
-        val lower = trimmed.lowercase()
+        // Fire-TV-Tastaturen fügen nach einem Punkt oft automatisch ein Leerzeichen ein
+        val cleaned = trimmed.replace(Regex("\\.\\s+"), ".")
+
+        val lower = cleaned.lowercase()
         if (lower.startsWith("https://") || lower.startsWith("http://")) {
-            return trimmed
+            return cleaned
         }
 
         // Lokale Adressen oder explizite IPv4-Adressen
-        if (lower.startsWith("localhost") || IPV4_REGEX.matches(trimmed)) {
-            return "http://$trimmed"
+        if (lower.startsWith("localhost") || IPV4_REGEX.matches(cleaned)) {
+            return "http://$cleaned"
         }
 
-        // Domain-Eingabe ohne Leerzeichen (z. B. "google.de", "huhu.to", "sub.example.org/test")
-        if (!trimmed.contains(" ") && DOMAIN_REGEX.matches(trimmed)) {
-            return "https://$trimmed"
+        // Domain-Eingabe ohne Leerzeichen
+        if (!cleaned.contains(" ") && DOMAIN_REGEX.matches(cleaned)) {
+            return "https://$cleaned"
         }
 
         // Freie Suchanfrage

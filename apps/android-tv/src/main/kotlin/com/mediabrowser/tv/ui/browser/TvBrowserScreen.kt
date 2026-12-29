@@ -181,6 +181,8 @@ fun TvBrowserScreen(
                         loadWithOverviewMode = true
                         useWideViewPort = true
                         cacheMode = WebSettings.LOAD_DEFAULT
+                        // Moderner Chrome-User-Agent ohne "; wv)" WebView-Marker (wichtig für Cloudflare & Streaming-Portale)
+                        userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                     }
                     addJavascriptInterface(spatialNavBridge, SpatialNavBridge.JS_INTERFACE_NAME)
                     webViewClient = MediaWebViewClient(
