@@ -1,0 +1,18 @@
+# Gradle & Android
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+
+# macOS / Xcode
+.DS_Store
+DerivedData/
+*.xcuserdata
+*.xcscmblueprint

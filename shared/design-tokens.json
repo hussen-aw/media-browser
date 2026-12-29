@@ -1,0 +1,21 @@
+{
+  "theme": "oled-dark",
+  "colors": {
+    "bgOled": "#09090B",
+    "surface": "#121216",
+    "surfaceElevated": "#1C1C24",
+    "borderSubtle": "#272732",
+    "primary": "#6366F1",
+    "focusRing": "#22D3EE",
+    "textPrimary": "#F4F4F5",
+    "textSecondary": "#A1A1AA",
+    "statusConnected": "#10B981",
+    "statusBlocked": "#F43F5E",
+    "statusWarning": "#F59E0B"
+  },
+  "radii": {
+    "card": 16,
+    "button": 12,
+    "pill": 999
+  }
+}

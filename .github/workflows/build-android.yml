@@ -1,0 +1,42 @@
+name: Build Android APKs
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build TV & Mobile Debug APKs
+        run: gradle :apps:android-tv:assembleDebug :apps:android-mobile:assembleDebug --stacktrace
+
+      - name: Upload Fire TV APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-browser-tv-debug
+          path: apps/android-tv/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Android Mobile APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-browser-mobile-debug
+          path: apps/android-mobile/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
