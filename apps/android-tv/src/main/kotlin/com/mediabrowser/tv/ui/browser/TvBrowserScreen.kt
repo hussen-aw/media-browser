@@ -78,6 +78,8 @@ fun TvBrowserScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
     var lastErrorBanner by remember { mutableStateOf<String?>(null) }
+    var allowLegacySsl by remember { mutableStateOf(false) }
+    var wasToolbarVisible by remember { mutableStateOf(false) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var fullscreenContainer by remember { mutableStateOf<FrameLayout?>(null) }
@@ -92,10 +94,13 @@ fun TvBrowserScreen(
         }
     }
 
-    LaunchedEffect(isToolbarVisible, webViewRef) {
-        if (!isToolbarVisible) {
+    // Fokus NUR dann zurück an WebView geben, wenn die Toolbar explizit geschlossen wurde
+    // (nicht bei jedem SPA-onPageFinished, da das sonst die linke TV-Sidebar neu aufklappt!)
+    LaunchedEffect(isToolbarVisible) {
+        if (wasToolbarVisible && !isToolbarVisible) {
             webViewRef?.requestFocus()
         }
+        wasToolbarVisible = isToolbarVisible
     }
 
     LaunchedEffect(useCustomSpatialNav, webViewRef) {
@@ -216,6 +221,7 @@ fun TvBrowserScreen(
                     webViewClient = MediaWebViewClient(
                         adBlockEngine = adBlockEngine,
                         spatialNavBridge = if (useCustomSpatialNav) spatialNavBridge else null,
+                        allowLegacySslFallback = { allowLegacySsl },
                         onPageUpdated = { loadedUrl, title ->
                             lastErrorBanner = null
                             currentUrl = loadedUrl
@@ -223,9 +229,6 @@ fun TvBrowserScreen(
                                 addressDraft = UrlNormalizer.displayHost(loadedUrl)
                             }
                             currentTitle = title.orEmpty()
-                            if (!isToolbarVisible) {
-                                requestFocus()
-                            }
                             onTvStateUpdated(currentUrl, currentTitle, isFullscreen, isPlaying, inputFocused)
                         },
                         onBlockedEvent = { count -> blockedCount = count },
@@ -409,6 +412,27 @@ fun TvBrowserScreen(
                     Text(
                         text = if (useCustomSpatialNav) "Fokus-Hilfe" else "TV: Nativ",
                         color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+
+                // Umschalter: Fire-OS-6-SSL-Fallback für alternative Mirror-Streams
+                Surface(
+                    onClick = { allowLegacySsl = !allowLegacySsl },
+                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+                    colors = ClickableSurfaceDefaults.colors(
+                        containerColor = if (allowLegacySsl) MediaColors.StatusWarning else MediaColors.SurfaceElevated,
+                        focusedContainerColor = MediaColors.Primary
+                    ),
+                    border = ClickableSurfaceDefaults.border(
+                        focusedBorder = Border(BorderStroke(2.dp, MediaColors.FocusRing))
+                    )
+                ) {
+                    Text(
+                        text = if (allowLegacySsl) "SSL-Fix: An" else "SSL-Fix: Aus",
+                        color = if (allowLegacySsl) Color.Black else Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)

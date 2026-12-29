@@ -20,6 +20,7 @@ import java.io.ByteArrayInputStream
 class MediaWebViewClient(
     private val adBlockEngine: AdBlockEngine,
     private val spatialNavBridge: SpatialNavBridge? = null,
+    private val allowLegacySslFallback: () -> Boolean = { false },
     private val onPageUpdated: (url: String, title: String?) -> Unit = { _, _ -> },
     private val onBlockedEvent: (blockedCount: Int) -> Unit = {},
     private val onLoadError: (code: String, description: String, failingUrl: String) -> Unit = { _, _, _ -> }
@@ -83,12 +84,14 @@ class MediaWebViewClient(
         error: WebResourceError?
     ) {
         super.onReceivedError(view, request, error)
+        val code = error?.errorCode?.toString() ?: "UNKNOWN"
+        val desc = error?.description?.toString() ?: "Unbekannter Ladefehler"
+        val failingUrl = request?.url?.toString().orEmpty()
         if (request?.isForMainFrame == true) {
-            val code = error?.errorCode?.toString() ?: "UNKNOWN"
-            val desc = error?.description?.toString() ?: "Unbekannter Ladefehler"
-            val failingUrl = request.url?.toString().orEmpty()
             Log.e(TAG, "MAIN_FRAME_ERROR [$code] $desc -> $failingUrl")
             onLoadError(code, desc, failingUrl)
+        } else {
+            Log.w(TAG, "MIRROR_OR_SUB_ERROR [$code] $desc -> $failingUrl")
         }
     }
 
@@ -104,6 +107,8 @@ class MediaWebViewClient(
         if (request?.isForMainFrame == true && status >= 400) {
             Log.e(TAG, "MAIN_FRAME_HTTP_ERROR [$status] $reason -> $failingUrl")
             onLoadError("HTTP_$status", reason, failingUrl)
+        } else if (status >= 400) {
+            Log.w(TAG, "MIRROR_OR_SUB_HTTP_ERROR [$status] $reason -> $failingUrl")
         }
     }
 
@@ -114,9 +119,14 @@ class MediaWebViewClient(
     ) {
         val primaryError = error?.primaryError ?: -1
         val failingUrl = error?.url.orEmpty()
-        Log.e(TAG, "SSL_ERROR [code=$primaryError] -> $failingUrl")
-        onLoadError("SSL_$primaryError", "SSL-Zertifikatsfehler auf Fire OS 6", failingUrl)
-        handler?.cancel()
+        if (allowLegacySslFallback() && primaryError == SslError.SSL_UNTRUSTED) {
+            Log.w(TAG, "SSL_FALLBACK_PROCEED [code=$primaryError] -> $failingUrl")
+            handler?.proceed()
+        } else {
+            Log.e(TAG, "SSL_ERROR [code=$primaryError] -> $failingUrl")
+            onLoadError("SSL_$primaryError", "SSL-Zertifikatsfehler auf Fire OS 6", failingUrl)
+            handler?.cancel()
+        }
     }
 
     private fun emptyBlockedResponse(): WebResourceResponse =
