@@ -26,6 +26,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -50,6 +52,7 @@ import com.mediabrowser.core.remote.RemoteCommand
 import com.mediabrowser.core.remote.protocol.DpadKey
 import com.mediabrowser.core.remote.protocol.InputTarget
 import com.mediabrowser.core.theme.MediaColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -85,6 +88,7 @@ fun TvBrowserScreen(
     var fullscreenContainer by remember { mutableStateOf<FrameLayout?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    val toolbarFocusRequester = remember { FocusRequester() }
 
     val spatialNavBridge = remember {
         SpatialNavBridge { focusedInput, playing ->
@@ -94,11 +98,26 @@ fun TvBrowserScreen(
         }
     }
 
-    // Fokus NUR dann zurück an WebView geben, wenn die Toolbar explizit geschlossen wurde
-    // (nicht bei jedem SPA-onPageFinished, da das sonst die linke TV-Sidebar neu aufklappt!)
+    // Fokus sauber zwischen Toolbar und WebView umschalten:
+    // - Beim Öffnen: WebView-Fokus freigeben & blockieren, dann Fokus direkt in die Toolbar setzen
+    // - Beim Schließen: WebView wieder fokussierbar machen und Fokus zurückgeben
     LaunchedEffect(isToolbarVisible) {
-        if (wasToolbarVisible && !isToolbarVisible) {
-            webViewRef?.requestFocus()
+        if (isToolbarVisible) {
+            webViewRef?.apply {
+                clearFocus()
+                isFocusable = false
+                isFocusableInTouchMode = false
+                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            }
+            delay(50)
+            runCatching { toolbarFocusRequester.requestFocus() }
+        } else if (wasToolbarVisible) {
+            webViewRef?.apply {
+                descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+                isFocusable = true
+                isFocusableInTouchMode = true
+                requestFocus()
+            }
         }
         wasToolbarVisible = isToolbarVisible
     }
@@ -297,7 +316,11 @@ fun TvBrowserScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ToolbarIconButton(Icons.Default.Home, "Startseite") {
+                ToolbarIconButton(
+                    icon = Icons.Default.Home,
+                    contentDescription = "Startseite",
+                    modifier = Modifier.focusRequester(toolbarFocusRequester)
+                ) {
                     onToolbarVisibleChange(false)
                     onExitBrowser()
                 }
@@ -503,9 +526,11 @@ private fun ToolbarIconButton(
     icon: ImageVector,
     contentDescription: String,
     tint: Color = MediaColors.TextPrimary,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
+        modifier = modifier,
         onClick = onClick,
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(
