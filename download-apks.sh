@@ -42,6 +42,10 @@ echo ""
 read -r -p "Fire-TV-APK jetzt per ADB auf $TV_IP installieren? [j/N] " REPLY
 if [[ "$REPLY" =~ ^[JjYy]$ ]]; then
   adb connect "$TV_IP:5555"
-  adb -s "$TV_IP:5555" install -r "$REPO_DIR/apks/tv/"*.apk
+  if ! adb -s "$TV_IP:5555" install -r "$REPO_DIR/apks/tv/"*.apk; then
+    echo "Signatur-Konflikt erkannt – deinstalliere alte Debug-Version und installiere neu..."
+    adb -s "$TV_IP:5555" uninstall com.mediabrowser.tv || true
+    adb -s "$TV_IP:5555" install "$REPO_DIR/apks/tv/"*.apk
+  fi
   echo "Fire-TV-APK erfolgreich installiert!"
 fi

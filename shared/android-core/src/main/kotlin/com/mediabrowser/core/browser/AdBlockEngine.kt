@@ -46,9 +46,8 @@ class AdBlockEngine(
             blockedCounter.incrementAndGet()
             return true
         }
-        if (currentHost.isNullOrBlank()) return false
-        val sameBaseDomain = baseDomain(currentHost.lowercase()) == baseDomain(targetHost)
-        if (!sameBaseDomain && (isRedirect || !hasGesture)) {
+        val lowerUrl = targetUrl.lowercase()
+        if (BLOCKED_URL_PATTERNS.any { lowerUrl.contains(it) }) {
             blockedCounter.incrementAndGet()
             return true
         }

@@ -1,9 +1,15 @@
 package com.mediabrowser.core.browser
 
+import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Message
+import android.util.Log
 import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -14,10 +20,16 @@ class MediaWebViewClient(
     private val adBlockEngine: AdBlockEngine,
     private val spatialNavBridge: SpatialNavBridge? = null,
     private val onPageUpdated: (url: String, title: String?) -> Unit = { _, _ -> },
-    private val onBlockedEvent: (blockedCount: Int) -> Unit = {}
+    private val onBlockedEvent: (blockedCount: Int) -> Unit = {},
+    private val onLoadError: (code: String, description: String, failingUrl: String) -> Unit = { _, _, _ -> }
 ) : WebViewClient() {
 
     private var currentHost: String? = null
+
+    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+        super.onPageStarted(view, url, favicon)
+        Log.d(TAG, "onPageStarted: $url")
+    }
 
     override fun shouldInterceptRequest(
         view: WebView?,
@@ -25,6 +37,7 @@ class MediaWebViewClient(
     ): WebResourceResponse? {
         val url = request?.url?.toString()
         if (adBlockEngine.shouldBlockRequest(url)) {
+            Log.d(TAG, "BLOCKED request: $url")
             onBlockedEvent(adBlockEngine.blockedCount)
             return emptyBlockedResponse()
         }
@@ -38,6 +51,7 @@ class MediaWebViewClient(
         val targetUrl = request?.url?.toString() ?: return false
         val scheme = request.url?.scheme?.lowercase()
         if (scheme != "http" && scheme != "https") {
+            Log.w(TAG, "BLOCKED non-http scheme: $targetUrl")
             return true
         }
         if (adBlockEngine.isSuspiciousRedirect(
@@ -47,14 +61,17 @@ class MediaWebViewClient(
                 hasGesture = request.hasGesture()
             )
         ) {
+            Log.w(TAG, "BLOCKED ad redirect: $targetUrl")
             onBlockedEvent(adBlockEngine.blockedCount)
             return true
         }
+        Log.d(TAG, "ALLOW navigation: $targetUrl (isRedirect=${request.isRedirect})")
         return false
     }
 
     override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
+        Log.d(TAG, "onPageFinished: $url (title=${view?.title})")
         if (!url.isNullOrBlank()) {
             currentHost = runCatching { Uri.parse(url).host }.getOrNull()
             onPageUpdated(url, view?.title)
@@ -62,6 +79,47 @@ class MediaWebViewClient(
         if (view != null) {
             spatialNavBridge?.injectInto(view)
         }
+    }
+
+    override fun onReceivedError(
+        view: WebView?,
+        request: WebResourceRequest?,
+        error: WebResourceError?
+    ) {
+        super.onReceivedError(view, request, error)
+        if (request?.isForMainFrame == true) {
+            val code = error?.errorCode?.toString() ?: "UNKNOWN"
+            val desc = error?.description?.toString() ?: "Unbekannter Ladefehler"
+            val failingUrl = request.url?.toString().orEmpty()
+            Log.e(TAG, "MAIN_FRAME_ERROR [$code] $desc -> $failingUrl")
+            onLoadError(code, desc, failingUrl)
+        }
+    }
+
+    override fun onReceivedHttpError(
+        view: WebView?,
+        request: WebResourceRequest?,
+        errorResponse: WebResourceResponse?
+    ) {
+        super.onReceivedHttpError(view, request, errorResponse)
+        if (request?.isForMainFrame == true) {
+            val status = errorResponse?.statusCode ?: -1
+            val reason = errorResponse?.reasonPhrase ?: "HTTP Error"
+            val failingUrl = request.url?.toString().orEmpty()
+            Log.e(TAG, "MAIN_FRAME_HTTP_ERROR [$status] $reason -> $failingUrl")
+        }
+    }
+
+    override fun onReceivedSslError(
+        view: WebView?,
+        handler: SslErrorHandler?,
+        error: SslError?
+    ) {
+        val primaryError = error?.primaryError ?: -1
+        val failingUrl = error?.url.orEmpty()
+        Log.e(TAG, "SSL_ERROR [code=$primaryError] -> $failingUrl")
+        onLoadError("SSL_$primaryError", "SSL-Zertifikatsfehler (häufig auf Fire OS 6 / älteren Root-CAs)", failingUrl)
+        handler?.cancel()
     }
 
     private fun emptyBlockedResponse(): WebResourceResponse =
@@ -73,6 +131,10 @@ class MediaWebViewClient(
             emptyMap(),
             ByteArrayInputStream(ByteArray(0))
         )
+
+    companion object {
+        const val TAG = "MediaBrowser"
+    }
 }
 
 class MediaWebChromeClient(
@@ -86,7 +148,10 @@ class MediaWebChromeClient(
         isDialog: Boolean,
         isUserGesture: Boolean,
         resultMsg: Message?
-    ): Boolean = false
+    ): Boolean {
+        Log.d(MediaWebViewClient.TAG, "BLOCKED popup window (onCreateWindow)")
+        return false
+    }
 
     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
         if (view != null && callback != null) {
@@ -102,5 +167,15 @@ class MediaWebChromeClient(
         if (!title.isNullOrBlank()) {
             onTitleChanged(title)
         }
+    }
+
+    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+        if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+            Log.w(
+                MediaWebViewClient.TAG,
+                "JS_ERROR: ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+            )
+        }
+        return super.onConsoleMessage(consoleMessage)
     }
 }

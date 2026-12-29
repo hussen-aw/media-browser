@@ -81,6 +81,7 @@ fun TvBrowserScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
     var showMenuHint by remember { mutableStateOf(true) }
+    var lastErrorBanner by remember { mutableStateOf<String?>(null) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var fullscreenContainer by remember { mutableStateOf<FrameLayout?>(null) }
@@ -103,6 +104,7 @@ fun TvBrowserScreen(
     LaunchedEffect(url) {
         val normalized = UrlNormalizer.normalize(url)
         if (normalized != currentUrl) {
+            lastErrorBanner = null
             currentUrl = normalized
             addressDraft = UrlNormalizer.displayHost(normalized)
             webViewRef?.loadUrl(normalized)
@@ -111,6 +113,7 @@ fun TvBrowserScreen(
 
     val loadFromAddressBar = {
         if (addressDraft.isNotBlank()) {
+            lastErrorBanner = null
             val target = UrlNormalizer.normalize(addressDraft)
             currentUrl = target
             addressDraft = UrlNormalizer.displayHost(target)
@@ -165,12 +168,18 @@ fun TvBrowserScreen(
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
+                    android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                    android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        databaseEnabled = true
                         mediaPlaybackRequiresUserGesture = false
                         setSupportMultipleWindows(true)
                         javaScriptCanOpenWindowsAutomatically = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
                         cacheMode = WebSettings.LOAD_DEFAULT
                     }
                     addJavascriptInterface(spatialNavBridge, SpatialNavBridge.JS_INTERFACE_NAME)
@@ -178,6 +187,7 @@ fun TvBrowserScreen(
                         adBlockEngine = adBlockEngine,
                         spatialNavBridge = spatialNavBridge,
                         onPageUpdated = { loadedUrl, title ->
+                            lastErrorBanner = null
                             currentUrl = loadedUrl
                             if (!addressFocused) {
                                 addressDraft = UrlNormalizer.displayHost(loadedUrl)
@@ -185,7 +195,10 @@ fun TvBrowserScreen(
                             currentTitle = title.orEmpty()
                             onTvStateUpdated(currentUrl, currentTitle, isFullscreen, isPlaying, inputFocused)
                         },
-                        onBlockedEvent = { count -> blockedCount = count }
+                        onBlockedEvent = { count -> blockedCount = count },
+                        onLoadError = { code, desc, failingUrl ->
+                            lastErrorBanner = "Fehler [$code]: $desc ($failingUrl)"
+                        }
                     )
                     webChromeClient = MediaWebChromeClient(
                         onEnterFullscreen = { view, callback ->
@@ -370,6 +383,33 @@ fun TvBrowserScreen(
                     text = "Geblockt: $blockedCount",
                     color = MediaColors.FocusRing,
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        // Sichtbares Diagnose-Banner bei DNS-, SSL- oder Ladefehlern
+        lastErrorBanner?.let { errText ->
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(24.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MediaColors.StatusBlocked.copy(alpha = 0.92f))
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = errText,
+                    color = Color.White,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
