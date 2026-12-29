@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import androidx.lifecycle.lifecycleScope
+import com.mediabrowser.core.browser.UrlNormalizer
 import com.mediabrowser.core.data.BookmarkRepository
 import com.mediabrowser.core.remote.LanDiscovery
 import com.mediabrowser.core.remote.PairingStore
@@ -30,18 +31,20 @@ class MainActivity : ComponentActivity() {
     private lateinit var pairingStore: PairingStore
     private lateinit var wsServer: TvWebSocketServer
     private lateinit var lanDiscovery: LanDiscovery
-    private val bookmarkRepository = BookmarkRepository()
+    private lateinit var bookmarkRepository: BookmarkRepository
     private val vpnManager = StubVpnManager()
 
     private val localHardwareDpad = MutableSharedFlow<DpadKey>(extraBufferCapacity = 16)
     private var activeRoute by mutableStateOf(TvRoute.HOME)
-    private var activeUrl by mutableStateOf("https://www.ardmediathek.de")
+    private var activeUrl by mutableStateOf("https://www.google.de")
+    private var isBrowserToolbarVisible by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val deviceName = "FireTV-${Build.MODEL}".take(24)
         pairingStore = PairingStore(this)
+        bookmarkRepository = BookmarkRepository(this)
         wsServer = TvWebSocketServer(
             pairingStore = pairingStore,
             tvDeviceId = "tv-${Build.MODEL.hashCode()}",
@@ -56,11 +59,13 @@ class MainActivity : ComponentActivity() {
             wsServer.commands.collect { cmd ->
                 when (cmd) {
                     is RemoteCommand.Url -> {
-                        activeUrl = cmd.payload.url
+                        activeUrl = UrlNormalizer.normalize(cmd.payload.url)
+                        isBrowserToolbarVisible = false
                         activeRoute = TvRoute.BROWSER
                     }
                     is RemoteCommand.Dpad -> {
                         if (cmd.payload.key == DpadKey.HOME) {
+                            isBrowserToolbarVisible = false
                             activeRoute = TvRoute.HOME
                         } else if (activeRoute == TvRoute.BROWSER) {
                             localHardwareDpad.tryEmit(cmd.payload.key)
@@ -68,12 +73,8 @@ class MainActivity : ComponentActivity() {
                     }
                     is RemoteCommand.Text -> {
                         if (cmd.payload.target.name == "ADDRESS_BAR") {
-                            val raw = cmd.payload.text.trim()
-                            activeUrl = if (raw.contains(".") && !raw.contains(" ")) {
-                                if (raw.startsWith("http")) raw else "https://$raw"
-                            } else {
-                                "https://duckduckgo.com/?q=${raw.replace(" ", "+")}"
-                            }
+                            activeUrl = UrlNormalizer.normalize(cmd.payload.text)
+                            isBrowserToolbarVisible = false
                             activeRoute = TvRoute.BROWSER
                         }
                     }
@@ -84,27 +85,46 @@ class MainActivity : ComponentActivity() {
         setContent {
             MediaBrowserTheme {
                 val bookmarks by bookmarkRepository.bookmarks.collectAsState()
+                val history by bookmarkRepository.history.collectAsState()
                 val vpnState by vpnManager.state.collectAsState()
                 val connectedRemotes by wsServer.connectedClients.collectAsState()
 
                 when (activeRoute) {
                     TvRoute.HOME -> TvHomeScreen(
                         bookmarks = bookmarks,
+                        history = history,
                         vpnConnected = vpnState is VpnState.Connected,
                         connectedRemotes = connectedRemotes,
-                        onOpenUrl = { url ->
-                            activeUrl = url
+                        onOpenUrl = { rawUrl ->
+                            activeUrl = UrlNormalizer.normalize(rawUrl)
+                            isBrowserToolbarVisible = false
                             activeRoute = TvRoute.BROWSER
+                        },
+                        onAddBookmark = { rawUrl ->
+                            bookmarkRepository.addBookmark("", rawUrl)
                         },
                         onOpenPairing = { activeRoute = TvRoute.PAIRING }
                     )
 
                     TvRoute.BROWSER -> TvBrowserScreen(
                         url = activeUrl,
+                        isToolbarVisible = isBrowserToolbarVisible,
+                        onToolbarVisibleChange = { isBrowserToolbarVisible = it },
+                        isBookmarked = { checkUrl ->
+                            val normalized = UrlNormalizer.normalize(checkUrl)
+                            bookmarks.any { it.url.equals(normalized, ignoreCase = true) }
+                        },
+                        onToggleBookmark = { title, url ->
+                            bookmarkRepository.toggleBookmark(title, url)
+                        },
                         dpadEvents = localHardwareDpad,
                         remoteCommands = wsServer.commands,
-                        onExitBrowser = { activeRoute = TvRoute.HOME },
+                        onExitBrowser = {
+                            isBrowserToolbarVisible = false
+                            activeRoute = TvRoute.HOME
+                        },
                         onTvStateUpdated = { url, title, fullscreen, playing, inputFocused ->
+                            bookmarkRepository.recordVisit(url, title)
                             lifecycleScope.launch {
                                 wsServer.broadcastTvState(
                                     TvStatePayload(
@@ -134,6 +154,21 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (activeRoute == TvRoute.BROWSER && event.action == KeyEvent.ACTION_DOWN) {
+            // Menü-Taste (☰) oder Such-Taste auf der Fire-TV-Fernbedienung öffnet/schließt die Adressleiste
+            if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
+                isBrowserToolbarVisible = !isBrowserToolbarVisible
+                return true
+            }
+
+            // Wenn die Adressleiste offen ist, übernimmt Compose die D-Pad-Navigation; BACK schließt die Leiste
+            if (isBrowserToolbarVisible) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    isBrowserToolbarVisible = false
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+
             val mapped = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> DpadKey.UP
                 KeyEvent.KEYCODE_DPAD_DOWN -> DpadKey.DOWN

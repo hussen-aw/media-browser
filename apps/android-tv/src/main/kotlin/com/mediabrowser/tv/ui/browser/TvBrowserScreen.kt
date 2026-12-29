@@ -7,30 +7,65 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Surface
 import com.mediabrowser.core.browser.AdBlockEngine
 import com.mediabrowser.core.browser.MediaWebChromeClient
 import com.mediabrowser.core.browser.MediaWebViewClient
 import com.mediabrowser.core.browser.SpatialNavBridge
+import com.mediabrowser.core.browser.UrlNormalizer
 import com.mediabrowser.core.remote.RemoteCommand
 import com.mediabrowser.core.remote.protocol.DpadKey
 import com.mediabrowser.core.remote.protocol.InputTarget
 import com.mediabrowser.core.theme.MediaColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 
+@OptIn(ExperimentalTvMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TvBrowserScreen(
     url: String,
+    isToolbarVisible: Boolean,
+    onToolbarVisibleChange: (Boolean) -> Unit,
+    isBookmarked: (String) -> Boolean,
+    onToggleBookmark: (title: String, url: String) -> Unit,
     dpadEvents: SharedFlow<DpadKey>,
     remoteCommands: SharedFlow<RemoteCommand>,
     onExitBrowser: () -> Unit,
@@ -38,11 +73,14 @@ fun TvBrowserScreen(
 ) {
     val adBlockEngine = remember { AdBlockEngine() }
     var blockedCount by remember { mutableIntStateOf(0) }
-    var currentUrl by remember { mutableStateOf(url) }
+    var currentUrl by remember { mutableStateOf(UrlNormalizer.normalize(url)) }
+    var addressDraft by remember { mutableStateOf(UrlNormalizer.displayHost(currentUrl)) }
+    var addressFocused by remember { mutableStateOf(false) }
     var currentTitle by remember { mutableStateOf("") }
     var isFullscreen by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
+    var showMenuHint by remember { mutableStateOf(true) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var fullscreenContainer by remember { mutableStateOf<FrameLayout?>(null) }
@@ -57,13 +95,31 @@ fun TvBrowserScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        delay(4500L)
+        showMenuHint = false
+    }
+
     LaunchedEffect(url) {
-        if (url != currentUrl) {
-            currentUrl = url
-            webViewRef?.loadUrl(url)
+        val normalized = UrlNormalizer.normalize(url)
+        if (normalized != currentUrl) {
+            currentUrl = normalized
+            addressDraft = UrlNormalizer.displayHost(normalized)
+            webViewRef?.loadUrl(normalized)
         }
     }
 
+    val loadFromAddressBar = {
+        if (addressDraft.isNotBlank()) {
+            val target = UrlNormalizer.normalize(addressDraft)
+            currentUrl = target
+            addressDraft = UrlNormalizer.displayHost(target)
+            webViewRef?.loadUrl(target)
+            onToolbarVisibleChange(false)
+        }
+    }
+
+    // D-Pad-Steuerung auf der Webseite (nur aktiv, wenn Toolbar ausgeblendet ist)
     LaunchedEffect(Unit) {
         dpadEvents.collect { key ->
             val wv = webViewRef ?: return@collect
@@ -123,6 +179,9 @@ fun TvBrowserScreen(
                         spatialNavBridge = spatialNavBridge,
                         onPageUpdated = { loadedUrl, title ->
                             currentUrl = loadedUrl
+                            if (!addressFocused) {
+                                addressDraft = UrlNormalizer.displayHost(loadedUrl)
+                            }
                             currentTitle = title.orEmpty()
                             onTvStateUpdated(currentUrl, currentTitle, isFullscreen, isPlaying, inputFocused)
                         },
@@ -133,6 +192,7 @@ fun TvBrowserScreen(
                             customView = view
                             customViewCallback = callback
                             isFullscreen = true
+                            onToolbarVisibleChange(false)
                             fullscreenContainer?.apply {
                                 removeAllViews()
                                 addView(
@@ -156,12 +216,13 @@ fun TvBrowserScreen(
                         },
                         onTitleChanged = { title -> currentTitle = title }
                     )
-                    loadUrl(url)
+                    loadUrl(currentUrl)
                     webViewRef = this
                 }
             }
         )
 
+        // Nativer Fullscreen-Video-Container
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -173,21 +234,173 @@ fun TvBrowserScreen(
             }
         )
 
-        if (!isFullscreen) {
+        // Einblendbare Browser-Toolbar + Adressleiste (Menü-Taste ☰ auf Fire TV)
+        AnimatedVisibility(
+            visible = isToolbarVisible && !isFullscreen,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MediaColors.BgOled.copy(alpha = 0.95f))
+                    .border(1.dp, MediaColors.BorderSubtle)
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ToolbarIconButton(Icons.Default.Home, "Startseite") {
+                    onToolbarVisibleChange(false)
+                    onExitBrowser()
+                }
+                ToolbarIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Zurück") {
+                    if (webViewRef?.canGoBack() == true) webViewRef?.goBack()
+                }
+                ToolbarIconButton(Icons.AutoMirrored.Filled.ArrowForward, "Vorwärts") {
+                    if (webViewRef?.canGoForward() == true) webViewRef?.goForward()
+                }
+                ToolbarIconButton(Icons.Default.Refresh, "Neu laden") {
+                    webViewRef?.reload()
+                    onToolbarVisibleChange(false)
+                }
+
+                // Adressleiste im Browser mit automatischem https://
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MediaColors.SurfaceElevated)
+                        .border(
+                            width = if (addressFocused) 2.dp else 1.dp,
+                            color = if (addressFocused) MediaColors.FocusRing else MediaColors.BorderSubtle,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "https://",
+                        color = MediaColors.FocusRing,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    BasicTextField(
+                        value = addressDraft,
+                        onValueChange = { addressDraft = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = MediaColors.TextPrimary,
+                            fontSize = 15.sp
+                        ),
+                        cursorBrush = SolidColor(MediaColors.FocusRing),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Go
+                        ),
+                        keyboardActions = KeyboardActions(onGo = { loadFromAddressBar() }),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onFocusChanged { addressFocused = it.isFocused }
+                    )
+                }
+
+                // Los-Button
+                Surface(
+                    onClick = loadFromAddressBar,
+                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+                    colors = ClickableSurfaceDefaults.colors(
+                        containerColor = MediaColors.Primary,
+                        focusedContainerColor = MediaColors.FocusRing
+                    ),
+                    border = ClickableSurfaceDefaults.border(
+                        focusedBorder = Border(BorderStroke(2.dp, Color.White))
+                    )
+                ) {
+                    Text(
+                        text = "Los",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+
+                // Favoriten-Stern
+                val bookmarked = isBookmarked(currentUrl)
+                ToolbarIconButton(
+                    icon = if (bookmarked) Icons.Default.Star else Icons.Default.StarBorder,
+                    contentDescription = "Favorit",
+                    tint = if (bookmarked) MediaColors.StatusWarning else MediaColors.TextPrimary
+                ) {
+                    onToggleBookmark(currentTitle, currentUrl)
+                }
+
+                // Schließen / Zurück zur Webseite
+                ToolbarIconButton(Icons.Default.Close, "Leiste ausblenden") {
+                    onToolbarVisibleChange(false)
+                }
+            }
+        }
+
+        // Kompaktes Status-HUD (nur wenn Toolbar & Fullscreen aus sind)
+        if (!isFullscreen && !isToolbarVisible) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(16.dp)
-                    .background(MediaColors.Surface.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MediaColors.Surface.copy(alpha = 0.82f))
+                    .border(1.dp, MediaColors.BorderSubtle, RoundedCornerShape(999.dp))
                     .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (showMenuHint) {
+                    Text(
+                        text = "☰ Menü-Taste für Adressleiste",
+                        color = MediaColors.TextPrimary,
+                        fontSize = 12.sp
+                    )
+                    Text(text = "•", color = MediaColors.TextSecondary, fontSize = 12.sp)
+                }
                 Text(
                     text = "Geblockt: $blockedCount",
                     color = MediaColors.FocusRing,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun ToolbarIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color = MediaColors.TextPrimary,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = MediaColors.SurfaceElevated,
+            focusedContainerColor = MediaColors.Primary
+        ),
+        border = ClickableSurfaceDefaults.border(
+            focusedBorder = Border(BorderStroke(2.dp, MediaColors.FocusRing))
+        )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.padding(10.dp).size(20.dp)
+        )
     }
 }
