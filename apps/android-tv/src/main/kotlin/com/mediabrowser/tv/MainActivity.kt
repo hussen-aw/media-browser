@@ -34,10 +34,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var bookmarkRepository: BookmarkRepository
     private val vpnManager = StubVpnManager()
 
-    private val localHardwareDpad = MutableSharedFlow<DpadKey>(extraBufferCapacity = 16)
+    private val dpadEvents = MutableSharedFlow<DpadKey>(extraBufferCapacity = 16)
     private var activeRoute by mutableStateOf(TvRoute.HOME)
     private var activeUrl by mutableStateOf("https://www.google.de")
     private var isBrowserToolbarVisible by mutableStateOf(false)
+
+    // Standardmäßig AUS: Webseiten (z. B. TV-optimierte Streaming-Portale) erhalten native D-Pad/Arrow-Events
+    // und nutzen ihre eigene Fokus-Hinterlegung ohne unseren blauen Overlay-Rahmen.
+    private var useCustomSpatialNav by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,7 +72,7 @@ class MainActivity : ComponentActivity() {
                             isBrowserToolbarVisible = false
                             activeRoute = TvRoute.HOME
                         } else if (activeRoute == TvRoute.BROWSER) {
-                            localHardwareDpad.tryEmit(cmd.payload.key)
+                            dpadEvents.tryEmit(cmd.payload.key)
                         }
                     }
                     is RemoteCommand.Text -> {
@@ -110,6 +114,8 @@ class MainActivity : ComponentActivity() {
                         url = activeUrl,
                         isToolbarVisible = isBrowserToolbarVisible,
                         onToolbarVisibleChange = { isBrowserToolbarVisible = it },
+                        useCustomSpatialNav = useCustomSpatialNav,
+                        onToggleCustomSpatialNav = { useCustomSpatialNav = !useCustomSpatialNav },
                         isBookmarked = { checkUrl ->
                             val normalized = UrlNormalizer.normalize(checkUrl)
                             bookmarks.any { it.url.equals(normalized, ignoreCase = true) }
@@ -117,7 +123,7 @@ class MainActivity : ComponentActivity() {
                         onToggleBookmark = { title, url ->
                             bookmarkRepository.toggleBookmark(title, url)
                         },
-                        dpadEvents = localHardwareDpad,
+                        dpadEvents = dpadEvents,
                         remoteCommands = wsServer.commands,
                         onExitBrowser = {
                             isBrowserToolbarVisible = false
@@ -153,39 +159,50 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (activeRoute == TvRoute.BROWSER && event.action == KeyEvent.ACTION_DOWN) {
-            // Menü-Taste (☰) oder Such-Taste auf der Fire-TV-Fernbedienung öffnet/schließt die Adressleiste
-            if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
-                isBrowserToolbarVisible = !isBrowserToolbarVisible
-                return true
-            }
-
-            // Wenn die Adressleiste offen ist, übernimmt Compose die D-Pad-Navigation; BACK schließt die Leiste
-            if (isBrowserToolbarVisible) {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                    isBrowserToolbarVisible = false
+        if (activeRoute == TvRoute.BROWSER) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                // Menü-Taste (☰) oder Such-Taste öffnet/schließt die Browser-Adressleiste
+                if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
+                    isBrowserToolbarVisible = !isBrowserToolbarVisible
                     return true
                 }
-                return super.dispatchKeyEvent(event)
-            }
 
-            val mapped = when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> DpadKey.UP
-                KeyEvent.KEYCODE_DPAD_DOWN -> DpadKey.DOWN
-                KeyEvent.KEYCODE_DPAD_LEFT -> DpadKey.LEFT
-                KeyEvent.KEYCODE_DPAD_RIGHT -> DpadKey.RIGHT
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> DpadKey.OK
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> DpadKey.PLAY_PAUSE
-                KeyEvent.KEYCODE_MEDIA_REWIND -> DpadKey.REWIND
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> DpadKey.FAST_FORWARD
-                KeyEvent.KEYCODE_BACK -> DpadKey.BACK
-                else -> null
-            }
-            if (mapped != null) {
-                localHardwareDpad.tryEmit(mapped)
-                return true
+                // Wenn die Toolbar offen ist, steuert Compose die Toolbar; BACK schließt sie
+                if (isBrowserToolbarVisible) {
+                    if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                        isBrowserToolbarVisible = false
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
+                }
+
+                // BACK wird immer sauber behandelt (Fullscreen schließen -> WebView zurück -> Home)
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    dpadEvents.tryEmit(DpadKey.BACK)
+                    return true
+                }
+
+                // Im optionalen Fokus-Hilfe-Modus übernimmt unsere SpatialNavBridge das D-Pad
+                if (useCustomSpatialNav) {
+                    val mapped = when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> DpadKey.UP
+                        KeyEvent.KEYCODE_DPAD_DOWN -> DpadKey.DOWN
+                        KeyEvent.KEYCODE_DPAD_LEFT -> DpadKey.LEFT
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> DpadKey.RIGHT
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> DpadKey.OK
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> DpadKey.PLAY_PAUSE
+                        KeyEvent.KEYCODE_MEDIA_REWIND -> DpadKey.REWIND
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> DpadKey.FAST_FORWARD
+                        else -> null
+                    }
+                    if (mapped != null) {
+                        dpadEvents.tryEmit(mapped)
+                        return true
+                    }
+                }
             }
         }
+        // Im Standard-TV-Modus (useCustomSpatialNav == false) gehen D-Pad & Enter 1:1 nativ an die WebView!
         return super.dispatchKeyEvent(event)
     }
 

@@ -1,6 +1,7 @@
 package com.mediabrowser.tv.ui.browser
 
 import android.annotation.SuppressLint
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
@@ -64,6 +65,8 @@ fun TvBrowserScreen(
     url: String,
     isToolbarVisible: Boolean,
     onToolbarVisibleChange: (Boolean) -> Unit,
+    useCustomSpatialNav: Boolean,
+    onToggleCustomSpatialNav: () -> Unit,
     isBookmarked: (String) -> Boolean,
     onToggleBookmark: (title: String, url: String) -> Unit,
     dpadEvents: SharedFlow<DpadKey>,
@@ -101,6 +104,28 @@ fun TvBrowserScreen(
         showMenuHint = false
     }
 
+    // Sobald die Toolbar geschlossen wird, bekommt die WebView sofort den nativen D-Pad-Fokus zurück
+    LaunchedEffect(isToolbarVisible, webViewRef) {
+        if (!isToolbarVisible) {
+            webViewRef?.requestFocus()
+        }
+    }
+
+    // Wenn der Nutzer zwischen nativem TV-Modus und Fokus-Hilfe umschaltet
+    LaunchedEffect(useCustomSpatialNav, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (useCustomSpatialNav) {
+            spatialNavBridge.injectInto(wv)
+        } else {
+            // Entferne unseren blauen Fokus-Rahmen, falls er aktiv war
+            wv.evaluateJavascript(
+                "document.querySelectorAll('.__mb-focus').forEach(function(el){ el.classList.remove('__mb-focus'); });",
+                null
+            )
+            wv.requestFocus()
+        }
+    }
+
     LaunchedEffect(url) {
         val normalized = UrlNormalizer.normalize(url)
         if (normalized != currentUrl) {
@@ -122,8 +147,8 @@ fun TvBrowserScreen(
         }
     }
 
-    // D-Pad-Steuerung auf der Webseite (nur aktiv, wenn Toolbar ausgeblendet ist)
-    LaunchedEffect(Unit) {
+    // D-Pad-Events (BACK, Handy-Remote oder optionaler Fokus-Hilfe-Modus)
+    LaunchedEffect(useCustomSpatialNav) {
         dpadEvents.collect { key ->
             val wv = webViewRef ?: return@collect
             when {
@@ -132,6 +157,15 @@ fun TvBrowserScreen(
                 }
                 key == DpadKey.BACK -> {
                     if (wv.canGoBack()) wv.goBack() else onExitBrowser()
+                }
+                !useCustomSpatialNav -> {
+                    // Nativer TV-Modus: Remote-Befehle als echte Android-KeyEvents direkt an die WebView senden
+                    val androidKey = key.toAndroidKeyCode()
+                    if (androidKey != null) {
+                        wv.requestFocus()
+                        wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, androidKey))
+                        wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, androidKey))
+                    }
                 }
                 isFullscreen && key == DpadKey.OK -> {
                     spatialNavBridge.dispatchDpad(wv, DpadKey.PLAY_PAUSE)
@@ -172,6 +206,8 @@ fun TvBrowserScreen(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
+                    isFocusable = true
+                    isFocusableInTouchMode = true
                     setBackgroundColor(android.graphics.Color.BLACK)
                     android.webkit.CookieManager.getInstance().setAcceptCookie(true)
                     android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -187,7 +223,6 @@ fun TvBrowserScreen(
                         loadWithOverviewMode = true
                         useWideViewPort = true
                         cacheMode = WebSettings.LOAD_DEFAULT
-                        // Echten Engine-UA (Chromium 118) beibehalten, nur "; wv)" WebView-Marker entfernen
                         userAgentString = userAgentString
                             .replace("; wv)", ")")
                             .replace("Version/4.0 ", "")
@@ -195,7 +230,8 @@ fun TvBrowserScreen(
                     addJavascriptInterface(spatialNavBridge, SpatialNavBridge.JS_INTERFACE_NAME)
                     webViewClient = MediaWebViewClient(
                         adBlockEngine = adBlockEngine,
-                        spatialNavBridge = spatialNavBridge,
+                        // Im nativen TV-Modus KEIN eigenes blaues Fokus-CSS injizieren
+                        spatialNavBridge = if (useCustomSpatialNav) spatialNavBridge else null,
                         onPageUpdated = { loadedUrl, title ->
                             lastErrorBanner = null
                             currentUrl = loadedUrl
@@ -203,6 +239,9 @@ fun TvBrowserScreen(
                                 addressDraft = UrlNormalizer.displayHost(loadedUrl)
                             }
                             currentTitle = title.orEmpty()
+                            if (!isToolbarVisible) {
+                                requestFocus()
+                            }
                             onTvStateUpdated(currentUrl, currentTitle, isFullscreen, isPlaying, inputFocused)
                         },
                         onBlockedEvent = { count -> blockedCount = count },
@@ -235,11 +274,13 @@ fun TvBrowserScreen(
                             customView = null
                             customViewCallback = null
                             isFullscreen = false
+                            requestFocus()
                             onTvStateUpdated(currentUrl, currentTitle, false, isPlaying, inputFocused)
                         },
                         onTitleChanged = { title -> currentTitle = title }
                     )
                     loadUrl(currentUrl)
+                    requestFocus()
                     webViewRef = this
                 }
             }
@@ -351,6 +392,27 @@ fun TvBrowserScreen(
                     )
                 }
 
+                // Umschalter: Nativer TV-Modus vs. Fokus-Hilfe für klassische Desktop-Seiten
+                Surface(
+                    onClick = onToggleCustomSpatialNav,
+                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+                    colors = ClickableSurfaceDefaults.colors(
+                        containerColor = if (useCustomSpatialNav) MediaColors.Primary else MediaColors.SurfaceElevated,
+                        focusedContainerColor = MediaColors.Primary
+                    ),
+                    border = ClickableSurfaceDefaults.border(
+                        focusedBorder = Border(BorderStroke(2.dp, MediaColors.FocusRing))
+                    )
+                ) {
+                    Text(
+                        text = if (useCustomSpatialNav) "Fokus-Hilfe" else "TV: Nativ",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+
                 // Favoriten-Stern
                 val bookmarked = isBookmarked(currentUrl)
                 ToolbarIconButton(
@@ -425,6 +487,18 @@ fun TvBrowserScreen(
             }
         }
     }
+}
+
+private fun DpadKey.toAndroidKeyCode(): Int? = when (this) {
+    DpadKey.UP -> KeyEvent.KEYCODE_DPAD_UP
+    DpadKey.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+    DpadKey.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+    DpadKey.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+    DpadKey.OK -> KeyEvent.KEYCODE_DPAD_CENTER
+    DpadKey.PLAY_PAUSE -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+    DpadKey.REWIND -> KeyEvent.KEYCODE_MEDIA_REWIND
+    DpadKey.FAST_FORWARD -> KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+    DpadKey.BACK, DpadKey.HOME -> null
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
